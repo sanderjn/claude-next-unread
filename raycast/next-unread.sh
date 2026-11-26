@@ -25,7 +25,7 @@ for marker in "$HOME"/.claude/next-unread/*/*.json; do
   at=$(field at "$marker")
   focused=$(field lastFocusedAt "$session")
 
-  if [ -z "$session" ] || [ "$(field isArchived "$session")" = true ] || [ "${focused:-0}" -gt "${at:-0}" ]; then
+  if [ -z "$session" ] || [ "$(field isArchived "$session")" = true ] || [ "$(field remoteControlSpawn.projectThreadChild "$session")" = true ] || [ "${focused:-0}" -gt "${at:-0}" ]; then
     rm -f "$marker"
     continue
   fi

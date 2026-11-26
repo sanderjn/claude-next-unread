@@ -170,6 +170,25 @@ test('a turn that ends on screen leaves no marker', async ($, on) => {
   expect(disk[`${MARKERS}/${SELF}.json`]).toBeUndefined()
 })
 
+test('a thread a project started leaves no marker and never shows as unread', async ($, on) => {
+  const child = JSON.stringify({ title: 'Local session (from a project)', remoteControlSpawn: { projectThreadChild: true } })
+  const { disk } = host(on, {
+    files: {
+      [`${SESSIONS}/${SELF}.json`]: child,
+      [`${MARKERS}/${OTHER}.json`]: JSON.stringify({ at: 2000, kind: 'done' }),
+      [`${SESSIONS}/${OTHER}.json`]: child,
+    },
+  })
+  await start($)
+
+  await $.turn.complete({ answer: 'done', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' })
+  expect(disk[`${MARKERS}/${SELF}.json`]).toBeUndefined()
+
+  const answer = await $.command.run({ command: 'next-unread', args: '' })
+  expect(answer.text).toBe('No unread threads.')
+  expect(disk[`${MARKERS}/${OTHER}.json`]).toBeUndefined()
+})
+
 test('outside the desktop app it does nothing', async ($, on) => {
   const { disk, runs } = host(on, { env: { HOME } })
   await start($)

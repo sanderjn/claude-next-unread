@@ -4,7 +4,12 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Unread } from '../types'
 
 type Marker = Pick<Unread, 'at' | 'kind'>
-type AppSession = { title?: string; isArchived?: boolean; lastFocusedAt?: number }
+type AppSession = {
+  title?: string
+  isArchived?: boolean
+  lastFocusedAt?: number
+  remoteControlSpawn?: { projectThreadChild?: boolean }
+}
 type Paths = { id: string; markers: string; sessions: string }
 
 // what Option+L types on a US or Dutch Mac keyboard
@@ -63,6 +68,9 @@ const isNewestFocus = async ($: EngineInterface, at: Paths) => {
   return own?.lastFocusedAt !== undefined && Number(newest.stdout.trim()) === own.lastFocusedAt
 }
 
+// a thread a project started reports back to that project, so it never waits on you
+const isProjectChild = (app: AppSession | null) => app?.remoteControlSpawn?.projectThreadChild === true
+
 const isOnScreen = async ($: EngineInterface, at: Paths) => {
   try {
     const answer = await $.mcp.call('ccd_window', 'get_window_layout')
@@ -84,7 +92,11 @@ const flag = async ($: EngineInterface, kind: Marker['kind']) => {
   try {
     const at = await locate($)
 
-    if (at === null || (await isOnScreen($, at))) {
+    if (at === null || isProjectChild(await json<AppSession>($, `${at.sessions}/${at.id}.json`))) {
+      return
+    }
+
+    if (await isOnScreen($, at)) {
       return
     }
 
@@ -125,7 +137,7 @@ const scan = async ($: EngineInterface, at: Paths) => {
       continue
     }
 
-    if (app === null || app.isArchived || (app.lastFocusedAt ?? 0) > marker.at) {
+    if (app === null || app.isArchived || isProjectChild(app) || (app.lastFocusedAt ?? 0) > marker.at) {
       await drop($, at, sessionId)
       continue
     }

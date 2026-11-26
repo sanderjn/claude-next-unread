@@ -20,6 +20,7 @@ Run `/reload-plugins` in threads that are already open. Needs macOS and a Claude
 
 - `⌥L` in any prompt box, the **Next unread** button, or `/next-unread`.
 - A thread is unread when its turn ended, it asked a question or it needs your approval while off screen, until you open it or send it a prompt.
+- Threads a project starts ("Local session (from a project)") never count: they report back to the project.
 - On another keyboard layout, set the `key` option to the character your Option combination types. The default `¬` is what `⌥L` types on a US or Dutch keyboard. `⌘` combinations are not possible.
 
 ## Shortcut without the prompt box
