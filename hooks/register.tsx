@@ -3,14 +3,22 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Unread } from '../types'
 
-type Marker = Pick<Unread, 'at' | 'kind'>
+type Marker = Pick<Unread, 'at' | 'kind' | 'projectId'> & { title?: string }
 type AppSession = {
   title?: string
   isArchived?: boolean
   lastFocusedAt?: number
   remoteControlSpawn?: { projectThreadChild?: boolean }
 }
-type Paths = { id: string; markers: string; sessions: string }
+type Coordinator = {
+  id?: string
+  title?: string
+  tags?: string[]
+  unread?: boolean
+  worker_status?: string
+  last_event_at?: string
+}
+type Paths = { id: string; org: string; markers: string; sessions: string }
 
 // what Option+L types on a US or Dutch Mac keyboard
 const OPTION_L = '¬'
@@ -19,6 +27,11 @@ const LINK = 'claude://claude.ai/epitaxy/'
 const DOT = '#fbb136'
 const POLL_MS = 1000
 const DOUBLE_PRESS_MS = 400
+// a project's main thread runs in the cloud, so its read state comes from there
+const COORDINATORS = 'https://api.anthropic.com/v1/code/sessions?tags=hearth-overview&statuses=active&limit=50'
+const PROJECT_TAG = 'config:hearth-made-for-project:'
+const COORDINATOR_TITLE = /^Project coordinator \("(.+)"\)$/s
+const PROJECT_POLL_MS = 20_000
 const NEWEST_FOCUS = `grep -oh '"lastFocusedAt":[0-9]*' "$0"/local_*.json | cut -d: -f2 | sort -n | tail -1`
 
 const unread = atom({ plugin: 'next-unread', key: 'unread' } as const, [])
@@ -39,6 +52,7 @@ const resolvePaths = async ($: EngineInterface): Promise<Paths | null> => {
 
   return {
     id,
+    org,
     markers: `${home}/.claude/next-unread/${org}`,
     sessions: `${home}/Library/Application Support/Claude/claude-code-sessions/${account}/${org}`,
   }
@@ -119,21 +133,124 @@ const clear = async ($: EngineInterface) => {
   }
 }
 
-const scan = async ($: EngineInterface, at: Paths) => {
+const markerFiles = async ($: EngineInterface, at: Paths) => {
   const entries = await $.fs.list(at.markers).catch(() => [])
+
+  return entries.flatMap(entry =>
+    entry.kind === 'file' && entry.name.endsWith('.json') ? [entry.name.slice(0, -'.json'.length)] : [],
+  )
+}
+
+const projectName = (title = '') => (COORDINATOR_TITLE.exec(title)?.[1] ?? title).replace(/\s+/g, ' ').trim()
+
+const coordinatorMarker = (row: Coordinator, fallbackAt: number): Marker | null => {
+  const projectId = row.tags?.find(tag => tag.startsWith(PROJECT_TAG))?.slice(PROJECT_TAG.length)
+  const kind =
+    row.worker_status === 'requires_action'
+      ? 'question'
+      : row.unread === true && row.worker_status !== 'running'
+        ? 'reply'
+        : undefined
+
+  if (!projectId || kind === undefined) {
+    return null
+  }
+
+  return { at: Date.parse(row.last_event_at ?? '') || fallbackAt, kind, title: projectName(row.title), projectId }
+}
+
+const syncProjects = async ($: EngineInterface) => {
+  const at = await locate($)
+
+  if (at === null) {
+    return
+  }
+
+  // one poll every PROJECT_POLL_MS for all open threads together, not one per thread
+  const stamp = `${at.markers}/projects.polled`
+  const now = await $.clock.now()
+  const polledAt = Number(await $.fs.read(stamp).catch(() => ''))
+
+  if (polledAt > 0 && now - polledAt < PROJECT_POLL_MS) {
+    return
+  }
+
+  await $.fs.write(stamp, String(now))
+
+  const auth = await $.session.authorize()
+
+  if (auth === null) {
+    return
+  }
+
+  const answer = await $.http.fetch(COORDINATORS, {
+    auth: auth.handle,
+    headers: {
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'ccr-byoc-2025-07-29',
+      'x-organization-uuid': at.org,
+    },
+    timeoutMs: 10_000,
+  })
+
+  if (!answer.ok) {
+    return
+  }
+
+  const rows = (JSON.parse(answer.text) as { data?: Coordinator[] }).data ?? []
+  const waiting = new Map<string, Marker>()
+
+  for (const row of rows) {
+    const marker = coordinatorMarker(row, now)
+
+    if (row.id && marker !== null) {
+      waiting.set(row.id, marker)
+    }
+  }
+
+  for (const sessionId of await markerFiles($, at)) {
+    const marker = await json<Marker>($, `${at.markers}/${sessionId}.json`)
+
+    if (marker?.projectId !== undefined && !waiting.has(sessionId)) {
+      await drop($, at, sessionId)
+    }
+  }
+
+  for (const [sessionId, marker] of waiting) {
+    const file = `${at.markers}/${sessionId}.json`
+    const text = JSON.stringify(marker)
+
+    if ((await $.fs.read(file).catch(() => '')) !== text) {
+      await $.fs.write(file, text)
+    }
+  }
+}
+
+const scan = async ($: EngineInterface, at: Paths) => {
   const found: Unread[] = []
 
-  for (const entry of entries) {
-    if (entry.kind !== 'file' || !entry.name.endsWith('.json')) {
+  for (const sessionId of await markerFiles($, at)) {
+    const marker = await json<Marker>($, `${at.markers}/${sessionId}.json`)
+
+    if (marker === null) {
       continue
     }
 
-    const sessionId = entry.name.slice(0, -'.json'.length)
+    if (marker.projectId !== undefined) {
+      found.push({
+        sessionId,
+        title: marker.title || 'Untitled project',
+        at: marker.at,
+        kind: marker.kind,
+        projectId: marker.projectId,
+      })
+      continue
+    }
+
     const appFile = `${at.sessions}/${sessionId}.json`
-    const marker = await json<Marker>($, `${at.markers}/${entry.name}`)
     const app = await json<AppSession>($, appFile)
 
-    if (marker === null || (app === null && (await $.fs.exists(appFile)))) {
+    if (app === null && (await $.fs.exists(appFile))) {
       continue
     }
 
@@ -186,7 +303,8 @@ const jump = async ($: EngineInterface) => {
   }
 
   lastJumpAt = now
-  await $.process.run(['open', `${LINK}${target.sessionId}`])
+  const path = target.projectId === undefined ? target.sessionId : `project/${target.projectId}`
+  await $.process.run(['open', `${LINK}${path}`])
   await update($, unread, list => list.filter(one => one.sessionId !== target.sessionId))
   await drop($, at, target.sessionId)
 
@@ -205,8 +323,14 @@ export const register: Register = (on, options) => {
         name: 'next-unread',
         description: 'Jump to the next unread thread',
       })
-      $.clock.every(POLL_MS, () => void refresh($).catch(() => {}))
+      $.clock.every(POLL_MS, () => {
+        void syncProjects($).catch(() => {})
+        void refresh($).catch(() => {})
+      })
       await refresh($).catch(() => {})
+      void syncProjects($)
+        .then(() => refresh($))
+        .catch(() => {})
     }
 
     return next(e)
@@ -279,7 +403,12 @@ export const register: Register = (on, options) => {
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const rest = list.length > 1 ? ` (+${list.length - 1} more)` : ''
-    const what = { done: 'finished', question: 'has a question', permission: 'needs approval' }[first.kind]
+    const what = {
+      done: 'finished',
+      question: 'has a question',
+      permission: 'needs approval',
+      reply: 'replied',
+    }[first.kind]
 
     return (
       <Box>

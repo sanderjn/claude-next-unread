@@ -20,9 +20,10 @@ const BAND = {
   view: {},
 }
 
-const host = (on, { files = {}, env = HOST, isOnScreen = false } = {}) => {
+const host = (on, { files = {}, env = HOST, isOnScreen = false, coordinators = [] as object[] } = {}) => {
   const disk: Record<string, string> = { ...files }
   const runs: string[][] = []
+  const fetches: { url: string; init?: { auth?: string; headers?: Record<string, string> } }[] = []
   const clock = mock.clock(on, { now: 5000 })
 
   mock.env(on, env)
@@ -67,8 +68,25 @@ const host = (on, { files = {}, env = HOST, isOnScreen = false } = {}) => {
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
 
-  return { disk, runs, clock }
+  on('session.authorize', () => ({ value: { handle: 'handle', kind: 'bearer' } }))
+  on('http.fetch', (_, e) => {
+    fetches.push(e)
+
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ data: coordinators }) } }
+  })
+
+  return { disk, runs, clock, fetches }
 }
+
+const coordinator = (projectId: string, fields = {}) => ({
+  id: `cse_${projectId}`,
+  title: 'Project coordinator ("📅  Planning")',
+  tags: ['config:hearth', 'hearth-overview', `config:hearth-made-for-project:${projectId}`],
+  unread: true,
+  worker_status: 'idle',
+  last_event_at: '1970-01-01T00:00:03.000Z',
+  ...fields,
+})
 
 const waiting = (at: number, lastFocusedAt: number, kind = 'done') => ({
   [`${MARKERS}/${OTHER}.json`]: JSON.stringify({ at, kind }),
@@ -187,6 +205,48 @@ test('a thread a project started leaves no marker and never shows as unread', as
   const answer = await $.command.run({ command: 'next-unread', args: '' })
   expect(answer.text).toBe('No unread threads.')
   expect(disk[`${MARKERS}/${OTHER}.json`]).toBeUndefined()
+})
+
+test('a project main thread with an unread reply shows, and the button opens its project', async ($, on) => {
+  const { disk, runs, clock, fetches } = host(on, {
+    coordinators: [
+      coordinator('p1'),
+      coordinator('p2', { unread: false }),
+      coordinator('p3', { worker_status: 'running' }),
+    ],
+  })
+  await start($)
+  await clock.settle()
+
+  expect(fetches[0].init?.auth).toBe('handle')
+  expect(fetches[0].init?.headers?.['x-organization-uuid']).toBe('org')
+  expect(Object.keys(disk).filter(path => path.includes('/cse_'))).toEqual([`${MARKERS}/cse_p1.json`])
+
+  const ui = await $.ui.mount({ plugin: 'next-unread', surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(ui.find({ text: '📅 Planning replied' })).toBeTruthy()
+
+  await ui.press({ key: 'jump' })
+  expect(runs).toContainEqual(['open', 'claude://claude.ai/epitaxy/project/p1'])
+  expect(disk[`${MARKERS}/cse_p1.json`]).toBeUndefined()
+})
+
+test('a project read elsewhere stops showing', async ($, on) => {
+  const { disk, clock } = host(on, {
+    files: { [`${MARKERS}/cse_p1.json`]: JSON.stringify({ at: 3000, kind: 'reply', title: 'Planning', projectId: 'p1' }) },
+    coordinators: [coordinator('p1', { unread: false })],
+  })
+  await start($)
+  await clock.settle()
+
+  expect(disk[`${MARKERS}/cse_p1.json`]).toBeUndefined()
+})
+
+test('the cloud is polled once for all open threads', async ($, on) => {
+  const { clock, fetches } = host(on, { files: { [`${MARKERS}/projects.polled`]: '4000' } })
+  await start($)
+  await clock.settle()
+
+  expect(fetches).toEqual([])
 })
 
 test('outside the desktop app it does nothing', async ($, on) => {

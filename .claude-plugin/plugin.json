@@ -1,7 +1,7 @@
 {
   "name": "next-unread",
-  "version": "0.4.0",
-  "description": "Conductor-style unread threads for the Claude desktop app: a notice when another thread finishes or asks a question while you were elsewhere, and Option+L to jump to it.",
+  "version": "0.5.0",
+  "description": "Conductor-style unread threads for the Claude desktop app: a notice when another thread or project finishes, asks a question or needs approval while you were elsewhere, and Option+L to jump to it.",
   "author": {
     "name": "Sander Janssen",
     "url": "https://github.com/sanderjn"
