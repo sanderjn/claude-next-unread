@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, HttpInit, Register } from 'claude-code'
 
 import type { Unread } from '../types'
 
@@ -13,7 +13,6 @@ type AppSession = {
 type Coordinator = {
   id?: string
   title?: string
-  tags?: string[]
   unread?: boolean
   worker_status?: string
   last_event_at?: string
@@ -28,8 +27,8 @@ const DOT = '#fbb136'
 const POLL_MS = 1000
 const DOUBLE_PRESS_MS = 400
 // a project's main thread runs in the cloud, so its read state comes from there
-const COORDINATORS = 'https://api.anthropic.com/v1/code/sessions?tags=hearth-overview&statuses=active&limit=50'
-const PROJECT_TAG = 'config:hearth-made-for-project:'
+const SESSIONS_API = 'https://api.anthropic.com/v1/code/sessions'
+const COORDINATORS = `${SESSIONS_API}?tags=hearth-overview&statuses=active&limit=50`
 const COORDINATOR_TITLE = /^Project coordinator \("(.+)"\)$/s
 const PROJECT_POLL_MS = 20_000
 const NEWEST_FOCUS = `grep -oh '"lastFocusedAt":[0-9]*' "$0"/local_*.json | cut -d: -f2 | sort -n | tail -1`
@@ -37,6 +36,8 @@ const NEWEST_FOCUS = `grep -oh '"lastFocusedAt":[0-9]*' "$0"/local_*.json | cut 
 const unread = atom({ plugin: 'next-unread', key: 'unread' } as const, [])
 
 let paths: Promise<Paths | null> | undefined
+// a coordinator's project link takes its channel id, which only the single-session read carries
+const channels = new Map<string, string>()
 let isScanning = false
 let lastJumpAt = 0
 
@@ -143,20 +144,34 @@ const markerFiles = async ($: EngineInterface, at: Paths) => {
 
 const projectName = (title = '') => (COORDINATOR_TITLE.exec(title)?.[1] ?? title).replace(/\s+/g, ' ').trim()
 
-const coordinatorMarker = (row: Coordinator, fallbackAt: number): Marker | null => {
-  const projectId = row.tags?.find(tag => tag.startsWith(PROJECT_TAG))?.slice(PROJECT_TAG.length)
-  const kind =
-    row.worker_status === 'requires_action'
-      ? 'question'
-      : row.unread === true && row.worker_status !== 'running'
-        ? 'reply'
-        : undefined
-
-  if (!projectId || kind === undefined) {
-    return null
+const waitingKind = (row: Coordinator): Marker['kind'] | undefined => {
+  if (row.worker_status === 'requires_action') {
+    return 'question'
   }
 
-  return { at: Date.parse(row.last_event_at ?? '') || fallbackAt, kind, title: projectName(row.title), projectId }
+  return row.unread === true && row.worker_status !== 'running' ? 'reply' : undefined
+}
+
+const channelOf = async ($: EngineInterface, at: Paths, sessionId: string, request: HttpInit) => {
+  const known = channels.get(sessionId) ?? (await json<Marker>($, `${at.markers}/${sessionId}.json`))?.projectId
+
+  if (known?.startsWith('chan_')) {
+    channels.set(sessionId, known)
+
+    return known
+  }
+
+  const answer = await $.http.fetch(`${SESSIONS_API}/${encodeURIComponent(sessionId)}`, request)
+  const session = answer.ok
+    ? (JSON.parse(answer.text) as { response_shape?: { created_for_hearth_channel_id?: string } }).response_shape
+    : undefined
+  const channel = session?.created_for_hearth_channel_id
+
+  if (channel) {
+    channels.set(sessionId, channel)
+  }
+
+  return channel
 }
 
 const syncProjects = async ($: EngineInterface) => {
@@ -183,7 +198,7 @@ const syncProjects = async ($: EngineInterface) => {
     return
   }
 
-  const answer = await $.http.fetch(COORDINATORS, {
+  const request: HttpInit = {
     auth: auth.handle,
     headers: {
       'anthropic-version': '2023-06-01',
@@ -191,7 +206,8 @@ const syncProjects = async ($: EngineInterface) => {
       'x-organization-uuid': at.org,
     },
     timeoutMs: 10_000,
-  })
+  }
+  const answer = await $.http.fetch(COORDINATORS, request)
 
   if (!answer.ok) {
     return
@@ -201,10 +217,11 @@ const syncProjects = async ($: EngineInterface) => {
   const waiting = new Map<string, Marker>()
 
   for (const row of rows) {
-    const marker = coordinatorMarker(row, now)
+    const kind = waitingKind(row)
+    const projectId = row.id && kind !== undefined ? await channelOf($, at, row.id, request) : undefined
 
-    if (row.id && marker !== null) {
-      waiting.set(row.id, marker)
+    if (row.id && kind !== undefined && projectId !== undefined) {
+      waiting.set(row.id, { at: Date.parse(row.last_event_at ?? '') || now, kind, title: projectName(row.title), projectId })
     }
   }
 

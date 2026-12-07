@@ -71,8 +71,10 @@ const host = (on, { files = {}, env = HOST, isOnScreen = false, coordinators = [
   on('session.authorize', () => ({ value: { handle: 'handle', kind: 'bearer' } }))
   on('http.fetch', (_, e) => {
     fetches.push(e)
+    const one = /\/sessions\/cse_(\w+)$/.exec(e.url)
+    const body = one ? { response_shape: { created_for_hearth_channel_id: `chan_${one[1]}` } } : { data: coordinators }
 
-    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ data: coordinators }) } }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
   })
 
   return { disk, runs, clock, fetches }
@@ -81,7 +83,6 @@ const host = (on, { files = {}, env = HOST, isOnScreen = false, coordinators = [
 const coordinator = (projectId: string, fields = {}) => ({
   id: `cse_${projectId}`,
   title: 'Project coordinator ("📅  Planning")',
-  tags: ['config:hearth', 'hearth-overview', `config:hearth-made-for-project:${projectId}`],
   unread: true,
   worker_status: 'idle',
   last_event_at: '1970-01-01T00:00:03.000Z',
@@ -226,13 +227,13 @@ test('a project main thread with an unread reply shows, and the button opens its
   expect(ui.find({ text: '📅 Planning replied' })).toBeTruthy()
 
   await ui.press({ key: 'jump' })
-  expect(runs).toContainEqual(['open', 'claude://claude.ai/epitaxy/project/p1'])
+  expect(runs).toContainEqual(['open', 'claude://claude.ai/epitaxy/project/chan_p1'])
   expect(disk[`${MARKERS}/cse_p1.json`]).toBeUndefined()
 })
 
 test('a project read elsewhere stops showing', async ($, on) => {
   const { disk, clock } = host(on, {
-    files: { [`${MARKERS}/cse_p1.json`]: JSON.stringify({ at: 3000, kind: 'reply', title: 'Planning', projectId: 'p1' }) },
+    files: { [`${MARKERS}/cse_p1.json`]: JSON.stringify({ at: 3000, kind: 'reply', title: 'Planning', projectId: 'chan_p1' }) },
     coordinators: [coordinator('p1', { unread: false })],
   })
   await start($)
